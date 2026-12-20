@@ -239,6 +239,80 @@ final class ClaudeTitleTests: XCTestCase {
         XCTAssertNil(ClaudeTitle.extract(fromAnchor: FakeAXNode(role: "AXButton", desc: ", rename chat")))
     }
 
+    // MARK: - Thread panes (Claude 19.39161.4, Dec 2026)
+
+    /// A conversation opened from a project page (AX dump of 2026-12-20). The
+    /// project page is the "Primary pane"; the conversation is a sibling
+    /// region titled "{title}" with two "{title} controls" toolbars. Only the
+    /// second holds the `AXHeading`. No button carries ", rename chat".
+    private func makeThreadPane(title: String) -> (root: FakeAXNode, tabsToolbar: FakeAXNode, headerToolbar: FakeAXNode) {
+        let tabsToolbar = FakeAXNode(role: "AXToolbar", title: "\(title) controls", desc: "\(title) controls").adding(
+            FakeAXNode(role: "AXGroup").adding(FakeAXNode(role: "AXGroup").adding(
+                FakeAXNode(role: "AXTabGroup", title: "Pane tabs", desc: "Pane tabs"))),
+            FakeAXNode(role: "AXGroup").adding(FakeAXNode(role: "AXGroup").adding(
+                FakeAXNode(role: "AXPopUpButton", title: "Expand", desc: "Expand"))))
+        let headerToolbar = FakeAXNode(role: "AXToolbar", title: "\(title) controls", desc: "\(title) controls").adding(
+            FakeAXNode(role: "AXButton", title: "Back", desc: "Back"),
+            FakeAXNode(role: "AXPopUpButton", title: "Connected", desc: "Connected"),
+            FakeAXNode(role: "AXHeading", title: title).adding(FakeAXNode(role: "AXButton", title: title)),
+            FakeAXNode(role: "AXGroup").adding(FakeAXNode(role: "AXGroup").adding(
+                FakeAXNode(role: "AXPopUpButton", title: "More options", desc: "More options"))))
+        let primary = FakeAXNode(role: "AXGroup", title: "Primary pane", desc: "Primary pane").adding(
+            FakeAXNode(role: "AXToolbar", title: "Page tools", desc: "Page tools").adding(
+                FakeAXNode(role: "AXHeading", title: "Pattern", desc: "Pattern").adding(
+                    FakeAXNode(role: "AXButton", title: "Pattern, rename project",
+                               desc: "Pattern, rename project"))))
+        let thread = FakeAXNode(role: "AXGroup", title: title, desc: title).adding(
+            FakeAXNode(role: "AXGroup").adding(tabsToolbar, FakeAXNode(role: "AXButton", title: "Move Thread")),
+            headerToolbar)
+        let root = FakeAXNode(role: "AXGroup").adding(primary, thread)
+        return (root, tabsToolbar, headerToolbar)
+    }
+
+    func test_isAnchor_acceptsThreadHeaderToolbar() {
+        let pane = makeThreadPane(title: "Fix Timesheet Helper missing Claude titles")
+        withExtendedLifetime(pane.root) {
+            XCTAssertTrue(ClaudeTitle.isAnchor(pane.headerToolbar))
+        }
+    }
+
+    func test_extract_titleFromThreadHeaderToolbar() {
+        let pane = makeThreadPane(title: "Fix Timesheet Helper missing Claude titles")
+        withExtendedLifetime(pane.root) {
+            XCTAssertEqual(ClaudeTitle.extract(fromAnchor: pane.headerToolbar),
+                           "Fix Timesheet Helper missing Claude titles")
+        }
+    }
+
+    /// The pane's other "{title} controls" toolbar holds tabs, not the
+    /// heading. It must not anchor, or one pane counts as two.
+    func test_isAnchor_rejectsThreadTabsToolbar() {
+        let pane = makeThreadPane(title: "Fix Timesheet Helper missing Claude titles")
+        withExtendedLifetime(pane.root) {
+            XCTAssertFalse(ClaudeTitle.isAnchor(pane.tabsToolbar))
+        }
+    }
+
+    /// The project's "rename project" button names the project, never the
+    /// conversation, so it must not anchor.
+    func test_isAnchor_rejectsRenameProjectButton() {
+        XCTAssertFalse(ClaudeTitle.isAnchor(
+            FakeAXNode(role: "AXButton", title: "Pattern, rename project", desc: "Pattern, rename project")))
+    }
+
+    /// An artifact panel also has a "{artifact} controls" toolbar with a
+    /// heading, but its region is "Artifact panel: {artifact}" (dump of
+    /// 2026-11-25). The artifact name is not the conversation.
+    func test_isAnchor_rejectsArtifactPanelToolbar() {
+        let toolbar = FakeAXNode(role: "AXToolbar", title: "Work Journal controls", desc: "Work Journal controls")
+            .adding(FakeAXNode(role: "AXGroup").adding(FakeAXNode(role: "AXHeading", title: "Work Journal")))
+        let root = FakeAXNode(role: "AXGroup", title: "Artifact panel: Work Journal").adding(
+            FakeAXNode(role: "AXGroup").adding(FakeAXNode(role: "AXGroup").adding(toolbar)))
+        withExtendedLifetime(root) {
+            XCTAssertFalse(ClaudeTitle.isAnchor(toolbar))
+        }
+    }
+
     // MARK: - Page title fallback
 
     /// The window holds two web areas: an untitled one for the sidebar and a
@@ -304,5 +378,17 @@ final class ClaudeTitleTests: XCTestCase {
         withExtendedLifetime(deep) {
             XCTAssertNil(ClaudeTitle.pageTitle(inWindow: node))
         }
+    }
+
+    /// A project page with no thread open names the project in its page
+    /// title ("{project} - Claude Code"). That is not a conversation, so it
+    /// reads as nil.
+    func test_pageTitle_returnsNil_onAProjectPage() {
+        let window = makeWindow(pageTitle: "Pattern - Claude Code")
+        let header = FakeAXNode(role: "AXToolbar", title: "Page tools").adding(
+            FakeAXNode(role: "AXHeading", title: "Pattern").adding(
+                FakeAXNode(role: "AXButton", title: "Pattern, rename project", desc: "Pattern, rename project")))
+        window.adding(header)
+        XCTAssertNil(ClaudeTitle.pageTitle(inWindow: window))
     }
 }

@@ -60,6 +60,11 @@ struct AXElementNode: AXNode {
 ///   - Chat and Cowork (Claude 5): the header is an `AXToolbar desc="Page
 ///     tools"`, and its button desc is "{title}, rename chat". That button is
 ///     the anchor.
+///   - Dec 2026 (19.39161.4): a conversation opens as a thread pane in a
+///     region titled "{title}". Its header is an `AXToolbar desc="{title}
+///     controls"` holding `AXHeading title="{title}"`. That toolbar is the
+///     anchor. There is no rename button: the only one left is "{project},
+///     rename project", in the project page's "Page tools".
 ///
 /// Views with no anchor (artifact pages, for example) fall back to
 /// `pageTitle(inWindow:)`: the page's web area is titled "{title} - Claude".
@@ -79,9 +84,15 @@ enum ClaudeTitle {
     /// The page web area sits 9 levels below the window in the 2026-11-25
     /// dumps. The bound keeps the search out of conversation content.
     private static let pageSearchDepth = 10
+    private static let controlsSuffix = " controls"
+    private static let renameProjectSuffix = ", rename project"
+    /// The project page header sits 27 levels below the window in the
+    /// 2026-12-20 dump.
+    private static let projectSearchDepth = 30
 
     static func isAnchor(_ node: AXNode) -> Bool {
         isSessionToolbar(node)
+            || threadToolbarTitle(node) != nil
             || isRenameButton(node)
             || (node.role == "AXPopUpButton" && node.desc == "Session actions")
     }
@@ -89,6 +100,9 @@ enum ClaudeTitle {
     static func extract(fromAnchor anchor: AXNode, maxClimb: Int = 4, maxDescend: Int = 6) -> String? {
         if isSessionToolbar(anchor) {
             return firstHeadingTitle(in: anchor, maxDepth: 3)
+        }
+        if let title = threadToolbarTitle(anchor) {
+            return title
         }
         if let desc = anchor.desc, anchor.role == "AXButton",
            let suffix = renameSuffixes.first(where: { desc.hasSuffix($0) }) {
@@ -117,14 +131,59 @@ enum ClaudeTitle {
         node.role == "AXToolbar" && (node.desc == "Session tools" || node.title == "Session tools")
     }
 
+    /// The title named by a thread pane's toolbar, "{title} controls", when
+    /// the toolbar holds an `AXHeading` with that same title and sits in a
+    /// region named for it. The pane has two such toolbars; only the one
+    /// with the heading anchors. An artifact panel's toolbar ("{artifact}
+    /// controls") sits in a region named "Artifact panel: {artifact}", so it
+    /// never anchors.
+    private static func threadToolbarTitle(_ node: AXNode) -> String? {
+        guard node.role == "AXToolbar",
+              let label = node.desc ?? node.title, label.hasSuffix(controlsSuffix) else { return nil }
+        let title = String(label.dropLast(controlsSuffix.count))
+        guard !title.isEmpty,
+              hasHeading(titled: title, in: node, maxDepth: 2),
+              hasAncestor(named: title, from: node, maxClimb: 3) else { return nil }
+        return title
+    }
+
+    private static func hasHeading(titled title: String, in node: AXNode, maxDepth: Int) -> Bool {
+        if maxDepth < 0 { return false }
+        if node.role == "AXHeading", (node.title ?? node.desc) == title { return true }
+        return node.children.contains { hasHeading(titled: title, in: $0, maxDepth: maxDepth - 1) }
+    }
+
+    private static func hasAncestor(named name: String, from node: AXNode, maxClimb: Int) -> Bool {
+        var current = node.parent
+        var climb = 0
+        while let ancestor = current, climb < maxClimb {
+            if ancestor.title == name || ancestor.desc == name { return true }
+            current = ancestor.parent
+            climb += 1
+        }
+        return false
+    }
+
     /// The conversation named by the page title, "{title} - Claude". Used
     /// when no pane anchor exists. Returns nil for views that name no
     /// conversation, so the time stays visibly unattributed.
+    ///
+    /// A project page names the project, not a conversation, in both its
+    /// page and window titles (19.39161.4). It has a "{project}, rename
+    /// project" button, and reads as nil.
     static func pageTitle(inWindow window: AXNode) -> String? {
+        if hasRenameProjectButton(in: window, maxDepth: projectSearchDepth) { return nil }
         guard let page = firstSuffixedWebAreaTitle(in: window, maxDepth: pageSearchDepth),
               let suffix = pageSuffixes.first(where: { page.hasSuffix($0) }) else { return nil }
         let title = String(page.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
         return title.isEmpty || viewTitles.contains(title) ? nil : title
+    }
+
+    private static func hasRenameProjectButton(in node: AXNode, maxDepth: Int) -> Bool {
+        if maxDepth < 0 { return false }
+        if node.role == "AXButton",
+           (node.desc ?? node.title)?.hasSuffix(renameProjectSuffix) == true { return true }
+        return node.children.contains { hasRenameProjectButton(in: $0, maxDepth: maxDepth - 1) }
     }
 
     private static func firstSuffixedWebAreaTitle(in node: AXNode, maxDepth: Int) -> String? {
