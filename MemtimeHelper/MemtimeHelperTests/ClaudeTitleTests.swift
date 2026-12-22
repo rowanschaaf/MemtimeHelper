@@ -313,6 +313,47 @@ final class ClaudeTitleTests: XCTestCase {
         }
     }
 
+    /// Thread header in the Browser dialog (AX dump of 2026-12-22, same
+    /// Claude version). The toolbar names the conversation in a popup, not a
+    /// heading, and the region "{title}" is the toolbar's sibling.
+    private func makeBrowserThreadHeader(title: String) -> (root: FakeAXNode, toolbar: FakeAXNode) {
+        let toolbar = FakeAXNode(role: "AXToolbar", title: "\(title) controls", desc: "\(title) controls").adding(
+            FakeAXNode(role: "AXGroup"),
+            FakeAXNode(role: "AXGroup"),
+            FakeAXNode(role: "AXPopUpButton", title: title).adding(
+                FakeAXNode(role: "AXGroup").adding(FakeAXNode(role: "AXStaticText", title: title))),
+            FakeAXNode(role: "AXGroup").adding(
+                FakeAXNode(role: "AXPopUpButton", title: "More options", desc: "More options"),
+                FakeAXNode(role: "AXButton", title: "Close", desc: "Close")))
+        let root = FakeAXNode(role: "AXGroup", title: "Browser", desc: "Browser").adding(
+            FakeAXNode(role: "AXGroup").adding(
+                toolbar,
+                FakeAXNode(role: "AXGroup", title: title).adding(
+                    FakeAXNode(role: "AXGroup", title: "Thread messages"))))
+        return (root, toolbar)
+    }
+
+    func test_extract_titleFromThreadToolbarInBrowserDialog() {
+        let header = makeBrowserThreadHeader(title: "Fix Timesheet Helper missing Claude titles")
+        withExtendedLifetime(header.root) {
+            XCTAssertTrue(ClaudeTitle.isAnchor(header.toolbar))
+            XCTAssertEqual(ClaudeTitle.extract(fromAnchor: header.toolbar),
+                           "Fix Timesheet Helper missing Claude titles")
+        }
+    }
+
+    /// Without a region named for it, a "{title} controls" toolbar is not a
+    /// thread header, even when it holds a popup with that title.
+    func test_isAnchor_rejectsControlsToolbarWithoutMatchingRegion() {
+        let toolbar = FakeAXNode(role: "AXToolbar", desc: "Work Journal controls").adding(
+            FakeAXNode(role: "AXPopUpButton", title: "Work Journal"))
+        let root = FakeAXNode(role: "AXGroup", title: "Artifact panel: Work Journal").adding(
+            FakeAXNode(role: "AXGroup").adding(toolbar, FakeAXNode(role: "AXWebArea", title: "Work Journal")))
+        withExtendedLifetime(root) {
+            XCTAssertFalse(ClaudeTitle.isAnchor(toolbar))
+        }
+    }
+
     // MARK: - Page title fallback
 
     /// The window holds two web areas: an untitled one for the sidebar and a
