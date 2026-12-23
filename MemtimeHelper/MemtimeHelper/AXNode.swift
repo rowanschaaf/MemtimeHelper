@@ -65,6 +65,11 @@ struct AXElementNode: AXNode {
 ///     controls"` holding `AXHeading title="{title}"`. That toolbar is the
 ///     anchor. There is no rename button: the only one left is "{project},
 ///     rename project", in the project page's "Page tools".
+///   - Dec 2026, Browser pane open (dumped 2026-12-22, same version): the
+///     thread header moves into the "Browser" dialog. The toolbar holds
+///     `AXPopUpButton title="{title}"` instead of a heading, and the region
+///     "{title}" is its sibling. The window and page titles are the bare
+///     project name.
 ///
 /// Views with no anchor (artifact pages, for example) fall back to
 /// `pageTitle(inWindow:)`: the page's web area is titled "{title} - Claude".
@@ -132,25 +137,37 @@ enum ClaudeTitle {
     }
 
     /// The title named by a thread pane's toolbar, "{title} controls", when
-    /// the toolbar holds an `AXHeading` with that same title and sits in a
-    /// region named for it. The pane has two such toolbars; only the one
-    /// with the heading anchors. An artifact panel's toolbar ("{artifact}
-    /// controls") sits in a region named "Artifact panel: {artifact}", so it
-    /// never anchors.
+    /// the toolbar holds a title node with that same title and a region
+    /// named for it is an ancestor or a sibling.
+    ///
+    /// - Thread pane beside a project page (2026-12-20): the title node is
+    ///   an `AXHeading`, and the region "{title}" is the toolbar's parent.
+    ///   The pane's other "{title} controls" toolbar holds only tabs, so it
+    ///   never anchors.
+    /// - Thread header in the Browser dialog (2026-12-22): the title node is
+    ///   an `AXPopUpButton title="{title}"`, with no heading, and the region
+    ///   "{title}" is the toolbar's sibling.
+    ///
+    /// An artifact panel's toolbar ("{artifact} controls") sits in a region
+    /// named "Artifact panel: {artifact}", so it never anchors.
     private static func threadToolbarTitle(_ node: AXNode) -> String? {
         guard node.role == "AXToolbar",
               let label = node.desc ?? node.title, label.hasSuffix(controlsSuffix) else { return nil }
         let title = String(label.dropLast(controlsSuffix.count))
         guard !title.isEmpty,
-              hasHeading(titled: title, in: node, maxDepth: 2),
-              hasAncestor(named: title, from: node, maxClimb: 3) else { return nil }
+              hasTitleNode(titled: title, in: node, maxDepth: 2),
+              hasAncestor(named: title, from: node, maxClimb: 3)
+                || hasSiblingRegion(named: title, of: node) else { return nil }
         return title
     }
 
-    private static func hasHeading(titled title: String, in node: AXNode, maxDepth: Int) -> Bool {
+    private static let titleNodeRoles: Set<String> = ["AXHeading", "AXPopUpButton"]
+
+    private static func hasTitleNode(titled title: String, in node: AXNode, maxDepth: Int) -> Bool {
         if maxDepth < 0 { return false }
-        if node.role == "AXHeading", (node.title ?? node.desc) == title { return true }
-        return node.children.contains { hasHeading(titled: title, in: $0, maxDepth: maxDepth - 1) }
+        if let role = node.role, titleNodeRoles.contains(role),
+           (node.title ?? node.desc) == title { return true }
+        return node.children.contains { hasTitleNode(titled: title, in: $0, maxDepth: maxDepth - 1) }
     }
 
     private static func hasAncestor(named name: String, from node: AXNode, maxClimb: Int) -> Bool {
@@ -162,6 +179,15 @@ enum ClaudeTitle {
             climb += 1
         }
         return false
+    }
+
+    /// A sibling `AXGroup` (the region) titled for the conversation. Other
+    /// roles, such as a web area named like the artifact, never count.
+    private static func hasSiblingRegion(named name: String, of node: AXNode) -> Bool {
+        guard let parent = node.parent else { return false }
+        return parent.children.contains {
+            $0.role == "AXGroup" && ($0.title == name || $0.desc == name)
+        }
     }
 
     /// The conversation named by the page title, "{title} - Claude". Used
